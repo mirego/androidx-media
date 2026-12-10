@@ -28,6 +28,7 @@ import static java.lang.Math.min;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
 import androidx.annotation.IntDef;
+import android.util.Pair;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.Timeline;
@@ -958,13 +959,15 @@ import org.jspecify.annotations.Nullable;
   }
 
   /** Sets the audio session ID on the renderer. */
-  public void setAudioSessionId(int audioSessionId) throws ExoPlaybackException {
+  // MIREGO: use a distinct session for tunneling (Pair = <audio session id, tunneling session id>)
+  public void setAudioSessionId(Pair<Integer, Integer> audioSessionIds)
+      throws ExoPlaybackException {
     if (getTrackType() != TRACK_TYPE_AUDIO && getTrackType() != TRACK_TYPE_VIDEO) {
       return;
     }
-    primaryRenderer.handleMessage(Renderer.MSG_SET_AUDIO_SESSION_ID, audioSessionId);
+    primaryRenderer.handleMessage(Renderer.MSG_SET_AUDIO_SESSION_ID, audioSessionIds);
     if (secondaryRenderer != null) {
-      secondaryRenderer.handleMessage(Renderer.MSG_SET_AUDIO_SESSION_ID, audioSessionId);
+      secondaryRenderer.handleMessage(Renderer.MSG_SET_AUDIO_SESSION_ID, audioSessionIds);
     }
   }
 

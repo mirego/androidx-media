@@ -28,6 +28,7 @@ import androidx.media3.common.Flags;
 import androidx.media3.common.Format;
 import androidx.media3.common.Metadata;
 import androidx.media3.common.Timeline;
+import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.BaseRenderer;
@@ -39,7 +40,9 @@ import androidx.media3.exoplayer.source.SampleStream.ReadDataResult;
 import androidx.media3.extractor.metadata.MetadataDecoder;
 import androidx.media3.extractor.metadata.MetadataInputBuffer;
 import java.util.ArrayList;
+import java.util.LinkedList;
 import java.util.List;
+import java.util.Queue;
 import org.checkerframework.dataflow.qual.SideEffectFree;
 import org.jspecify.annotations.Nullable;
 
@@ -72,7 +75,11 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
   private boolean inputStreamEnded;
   private boolean outputStreamEnded;
   private long subsampleOffsetUs;
-  private @Nullable Metadata pendingMetadata;
+  // MIREGO: replaced single pending metaData by a queue
+  // that allows us to read the entire stream earlier, preventing a late event
+  // from stalling audio/video pipelines before a period change
+  // (see ExoPlayerImplInternal: hasReadingPeriodFinishedReading()
+  private Queue<Metadata> pendingMetadataQueue = new LinkedList<>();
   private long outputStreamOffsetUs;
   private float playbackSpeed;
   private long nextSourceReadPositionUs;
@@ -186,7 +193,8 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
     }
 
     // If decoded metadata is pending output, wake when its presentation time is reached.
-    if (pendingMetadata != null) {
+    if (!pendingMetadataQueue.isEmpty()) { // MIREGO: queue instead of single obj
+      Metadata pendingMetadata = checkNotNull(pendingMetadataQueue.peek());
       long targetPositionUs = pendingMetadata.presentationTimeUs + outputStreamOffsetUs;
       if (outputMetadataEarly || positionUs >= targetPositionUs) {
         return 0;
@@ -224,11 +232,14 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
       long offsetUs,
       MediaSource.MediaPeriodId mediaPeriodId) {
     decoder = decoderFactory.createDecoder(formats[0]);
-    if (pendingMetadata != null) {
-      pendingMetadata =
-          pendingMetadata.copyWithPresentationTimeUs(
-              pendingMetadata.presentationTimeUs + outputStreamOffsetUs - offsetUs);
+
+    // MIREGO begin: queue instead of single obj
+    Queue<Metadata> newQueue = new LinkedList<>();
+    for (Metadata data : pendingMetadataQueue) {
+      newQueue.add(data.copyWithPresentationTimeUs(data.presentationTimeUs + outputStreamOffsetUs - offsetUs));
     }
+    pendingMetadataQueue = newQueue; // MIREGO end
+
     outputStreamOffsetUs = offsetUs;
     nextSourceReadPositionUs = C.TIME_UNSET;
     sourceReadPending = true;
@@ -237,7 +248,7 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
   @Override
   protected void onPositionReset(
       long positionUs, boolean joining, boolean sampleStreamIsResetToKeyFrame) {
-    pendingMetadata = null;
+    pendingMetadataQueue.clear(); // MIREGO
     inputStreamEnded = false;
     outputStreamEnded = false;
     nextSourceReadPositionUs = C.TIME_UNSET;
@@ -292,7 +303,7 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
 
   @Override
   protected void onDisabled() {
-    pendingMetadata = null;
+    pendingMetadataQueue.clear(); // MIREGO
     decoder = null;
     outputStreamOffsetUs = C.TIME_UNSET;
     nextSourceReadPositionUs = C.TIME_UNSET;
@@ -322,7 +333,7 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
   }
 
   private void readMetadata(long positionUs) {
-    if (!inputStreamEnded && pendingMetadata == null) {
+    if (!inputStreamEnded && pendingMetadataQueue.isEmpty()) { // MIREGO: queue instead of single obj
       buffer.clear();
       FormatHolder formatHolder = getFormatHolder();
       @ReadDataResult
@@ -362,8 +373,13 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
       if (result == C.RESULT_BUFFER_READ) {
         if (buffer.isEndOfStream()) {
           inputStreamEnded = true;
-        } else if (buffer.timeUs >= getLastResetPositionUs()) {
+          Log.v(Log.LOG_LEVEL_VERBOSE2, TAG, "readMetadata buffer.isEndOfStream()");
+
+          // MIREGO START: One ads metadata happens before start position, we want to process it.
+        } else /* if (buffer.timeUs >= getLastResetPositionUs()) } */ {
           // Ignore metadata before start position.
+          // MIREGO END
+
           buffer.subsampleOffsetUs = subsampleOffsetUs;
           buffer.flip();
           @Nullable Metadata metadata = castNonNull(decoder).decode(buffer);
@@ -373,11 +389,12 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
             if (!entries.isEmpty()) {
               Metadata expandedMetadata =
                   new Metadata(getPresentationTimeUs(buffer.timeUs), entries);
-              pendingMetadata = expandedMetadata;
+              pendingMetadataQueue.add(expandedMetadata); // MIREGO
+              Log.v(Log.LOG_LEVEL_VERBOSE2, TAG, "readMetadata got metaData: %s (count: %d)", expandedMetadata, metadata.length());
             }
           }
         }
-        if (!inputStreamEnded && pendingMetadata == null) {
+        if (!inputStreamEnded && pendingMetadataQueue.isEmpty()) { // MIREGO: queue instead of single obj
           nextSourceReadPositionUs = positionUs;
         }
       } else if (result == C.RESULT_FORMAT_READ) {
@@ -389,14 +406,17 @@ public final class MetadataRenderer extends BaseRenderer implements Callback {
 
   private boolean outputMetadata(long positionUs) {
     boolean didOutput = false;
+    // MIREGO modified function to handle metaData queue
+    Metadata pendingMetadata = pendingMetadataQueue.peek();
     if (pendingMetadata != null
         && (outputMetadataEarly
             || pendingMetadata.presentationTimeUs <= getPresentationTimeUs(positionUs))) {
+      Log.v(Log.LOG_LEVEL_VERBOSE2, TAG, "outputMetadata positionUs: %d metaData: %s", positionUs, pendingMetadata);
+      pendingMetadataQueue.poll();
       invokeRenderer(pendingMetadata);
-      pendingMetadata = null;
       didOutput = true;
     }
-    if (inputStreamEnded && pendingMetadata == null) {
+    if (inputStreamEnded && pendingMetadataQueue.isEmpty()) {
       outputStreamEnded = true;
     }
     return didOutput;

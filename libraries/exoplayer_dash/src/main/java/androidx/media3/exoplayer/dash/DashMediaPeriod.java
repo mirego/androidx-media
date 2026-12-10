@@ -153,7 +153,8 @@ import org.jspecify.annotations.Nullable;
       PlayerEmsgCallback playerEmsgCallback,
       PlayerId playerId,
       @Nullable Supplier<ReleasableExecutor> downloadExecutorSupplier,
-      @Nullable DashContentSteeringTracker contentSteeringTracker) {
+      @Nullable DashContentSteeringTracker contentSteeringTracker,
+      /* MIREGO */ boolean forceCEAFormatIfMissing) {
     this.id = id;
     this.manifest = manifest;
     this.baseUrlExclusionList = baseUrlExclusionList;
@@ -186,7 +187,7 @@ import org.jspecify.annotations.Nullable;
     eventStreams = period.eventStreams;
     Pair<TrackGroupArray, TrackGroupInfo[]> result =
         buildTrackGroups(
-            drmSessionManager, chunkSourceFactory, period.adaptationSets, eventStreams);
+            drmSessionManager, chunkSourceFactory, period.adaptationSets, eventStreams, /* MIREGO */ forceCEAFormatIfMissing);
     trackGroups = result.first;
     trackGroupInfos = result.second;
     endPositionUs = C.TIME_END_OF_SOURCE;
@@ -634,7 +635,8 @@ import org.jspecify.annotations.Nullable;
       DrmSessionManager drmSessionManager,
       DashChunkSource.Factory chunkSourceFactory,
       List<AdaptationSet> adaptationSets,
-      List<EventStream> eventStreams) {
+      List<EventStream> eventStreams,
+      /* MIREGO */ boolean forceCEAFormatIfMissing) {
     int[][] groupedAdaptationSetIndices = getGroupedAdaptationSetIndices(adaptationSets);
 
     int primaryGroupCount = groupedAdaptationSetIndices.length;
@@ -646,7 +648,8 @@ import org.jspecify.annotations.Nullable;
             adaptationSets,
             groupedAdaptationSetIndices,
             primaryGroupHasEventMessageTrackFlags,
-            primaryGroupClosedCaptionTrackFormats);
+            primaryGroupClosedCaptionTrackFormats,
+            /* MIREGO */ forceCEAFormatIfMissing);
 
     int totalGroupCount = primaryGroupCount + totalEmbeddedTrackGroupCount + eventStreams.size();
     TrackGroup[] trackGroups = new TrackGroup[totalGroupCount];
@@ -795,7 +798,8 @@ import org.jspecify.annotations.Nullable;
       List<AdaptationSet> adaptationSets,
       int[][] groupedAdaptationSetIndices,
       boolean[] primaryGroupHasEventMessageTrackFlags,
-      Format[][] primaryGroupClosedCaptionTrackFormats) {
+      Format[][] primaryGroupClosedCaptionTrackFormats,
+      /* MIREGO */ boolean forceCEAFormatIfMissing) {
     int numEmbeddedTrackGroups = 0;
     for (int i = 0; i < primaryGroupCount; i++) {
       if (hasEventMessageTrack(adaptationSets, groupedAdaptationSetIndices[i])) {
@@ -803,7 +807,7 @@ import org.jspecify.annotations.Nullable;
         numEmbeddedTrackGroups++;
       }
       primaryGroupClosedCaptionTrackFormats[i] =
-          getClosedCaptionTrackFormats(adaptationSets, groupedAdaptationSetIndices[i]);
+          getClosedCaptionTrackFormats(adaptationSets, groupedAdaptationSetIndices[i], /* MIREGO */ forceCEAFormatIfMissing);
       numEmbeddedTrackGroups += primaryGroupClosedCaptionTrackFormats[i].length;
     }
     return numEmbeddedTrackGroups;
@@ -1092,32 +1096,60 @@ import org.jspecify.annotations.Nullable;
   }
 
   private static Format[] getClosedCaptionTrackFormats(
-      List<AdaptationSet> adaptationSets, int[] adaptationSetIndices) {
+      List<AdaptationSet> adaptationSets, int[] adaptationSetIndices,
+      /* MIREGO */ boolean forceCEAFormatIfMissing) {
     for (int i : adaptationSetIndices) {
       AdaptationSet adaptationSet = adaptationSets.get(i);
       List<Descriptor> descriptors = adaptationSets.get(i).accessibilityDescriptors;
+
+      // MIREGO: Force CEA-608 Accessibility descriptor as it's not present (yet)
+      // in our manifest.
+      if (forceCEAFormatIfMissing && adaptationSet.type == C.TRACK_TYPE_VIDEO && descriptors.isEmpty()) {
+        Descriptor descriptor = new Descriptor("urn:scte:dash:cc:cea-608:2015", null, null);
+        return buildCEAFormat(MimeTypes.APPLICATION_CEA608, adaptationSet, descriptor);
+      }
+
       for (int j = 0; j < descriptors.size(); j++) {
         Descriptor descriptor = descriptors.get(j);
         if ("urn:scte:dash:cc:cea-608:2015".equals(descriptor.schemeIdUri)) {
-          Format cea608Format =
-              new Format.Builder()
-                  .setSampleMimeType(MimeTypes.APPLICATION_CEA608)
-                  .setId(adaptationSet.id + ":cea608")
-                  .build();
-          return parseClosedCaptionDescriptor(
-              descriptor, CEA608_SERVICE_DESCRIPTOR_REGEX, cea608Format);
+          // MIREGO
+          return buildCEAFormat(MimeTypes.APPLICATION_CEA608, adaptationSet, descriptor);
         } else if ("urn:scte:dash:cc:cea-708:2015".equals(descriptor.schemeIdUri)) {
-          Format cea708Format =
-              new Format.Builder()
-                  .setSampleMimeType(MimeTypes.APPLICATION_CEA708)
-                  .setId(adaptationSet.id + ":cea708")
-                  .build();
-          return parseClosedCaptionDescriptor(
-              descriptor, CEA708_SERVICE_DESCRIPTOR_REGEX, cea708Format);
+          // MIREGO
+          return buildCEAFormat(MimeTypes.APPLICATION_CEA708, adaptationSet, descriptor);
         }
       }
     }
     return new Format[0];
+  }
+
+  // MIREGO
+  private static Format[] buildCEAFormat(String mimeType, AdaptationSet adaptationSet, Descriptor descriptor) {
+    String formatId;
+    Pattern pattern;
+
+    switch (mimeType) {
+      case MimeTypes.APPLICATION_CEA608:
+        formatId = adaptationSet.id + ":cea608";
+        pattern = CEA608_SERVICE_DESCRIPTOR_REGEX;
+        break;
+
+      case MimeTypes.APPLICATION_CEA708:
+        formatId = adaptationSet.id + ":cea708";
+        pattern = CEA708_SERVICE_DESCRIPTOR_REGEX;
+        break;
+
+      default:
+        throw new IllegalArgumentException();
+    }
+
+    Format format = new Format.Builder()
+        .setSampleMimeType(mimeType)
+        .setId(formatId)
+        .setRoleFlags(C.ROLE_FLAG_CAPTION | C.ROLE_FLAG_SUBTITLE)
+        .build();
+
+    return parseClosedCaptionDescriptor(descriptor, pattern, format);
   }
 
   private static Format[] parseClosedCaptionDescriptor(

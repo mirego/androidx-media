@@ -384,8 +384,9 @@ import org.jspecify.annotations.Nullable;
     return false;
   }
 
+  // MIREGO: use a distinct session for tunneling
   @Override
-  public void setAudioSessionId(int audioSessionId) {}
+  public void setAudioSessionId(int audioSessionId, int tunnelingAudioSessionId) {}
 
   @Override
   public void setAuxEffectInfo(AuxEffectInfo auxEffectInfo) {}

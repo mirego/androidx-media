@@ -125,6 +125,12 @@ public final class FrameworkMediaDrm implements ExoMediaDrm {
     }
   }
 
+  // MIREGO added access to android MediaDrm
+  @Override
+  public MediaDrm getMediaDrm() {
+    return mediaDrm;
+  }
+
   @UnstableApi
   @Override
   public void setOnEventListener(ExoMediaDrm.@Nullable OnEventListener listener) {
@@ -590,5 +596,15 @@ public final class FrameworkMediaDrm implements ExoMediaDrm {
         playbackComponent.setLogSessionId(logSessionId);
       }
     }
+  }
+
+  // MIREGO
+  public void unprovisionDevice() throws DeniedByServerException {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+      return;
+    }
+
+    byte[] response = "unprovision".getBytes();
+    provideProvisionResponse(response);
   }
 }

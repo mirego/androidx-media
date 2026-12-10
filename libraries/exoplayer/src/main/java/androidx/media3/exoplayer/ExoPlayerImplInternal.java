@@ -553,9 +553,11 @@ import org.jspecify.annotations.Nullable;
     handler.obtainMessage(MSG_SET_VOLUME, volume).sendToTarget();
   }
 
-  public void setAudioSessionId(int audioSessionId, boolean isInitialAudioSessionId) {
+  // MIREGO: use a distinct session for tunneling (Pair = <audio session id, tunneling session id>)
+  public void setAudioSessionId(
+      Pair<Integer, Integer> audioSessionIds, boolean isInitialAudioSessionId) {
     HandlerWrapper.Message message =
-        handler.obtainMessage(MSG_SET_AUDIO_SESSION_ID, audioSessionId, 0);
+        handler.obtainMessage(MSG_SET_AUDIO_SESSION_ID, audioSessionIds);
     if (isInitialAudioSessionId) {
       // The auto-generated audio session id must be processed prior to any potential manually-set
       // audio session ids to ensure correct assignment.
@@ -861,7 +863,8 @@ import org.jspecify.annotations.Nullable;
           setVolumeInternal((Float) msg.obj);
           break;
         case MSG_SET_AUDIO_SESSION_ID:
-          setAudioSessionIdInternal(msg.arg1);
+          // MIREGO: use a distinct session for tunneling
+          setAudioSessionIdInternal((Pair<Integer, Integer>) msg.obj);
           break;
         case MSG_AUDIO_FOCUS_PLAYER_COMMAND:
           handleAudioFocusPlayerCommandInternal(/* playerCommand= */ msg.arg1);
@@ -1181,9 +1184,11 @@ import org.jspecify.annotations.Nullable;
     }
   }
 
-  private void setAudioSessionIdInternal(int audioSessionId) throws ExoPlaybackException {
+  private void setAudioSessionIdInternal(Pair<Integer, Integer> audioSessionIds)
+      throws ExoPlaybackException {
+    // MIREGO: use a distinct session for tunneling
     for (RendererHolder renderer : renderers) {
-      renderer.setAudioSessionId(audioSessionId);
+      renderer.setAudioSessionId(audioSessionIds);
     }
   }
 
@@ -1251,6 +1256,9 @@ import org.jspecify.annotations.Nullable;
     updateRebufferingState(/* isRebuffering= */ false, /* resetLastRebufferRealtimeMs= */ false);
     notifyTrackSelectionPlayWhenReadyChanged(playWhenReady);
     if (!shouldPlayWhenReady()) {
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "setPlayWhenReadyInternal !shouldPlayWhenReady()");
+
       stopRenderers();
       updatePlaybackPositions();
       if (playbackInfo.sleepingForOffload) {
@@ -1258,6 +1266,9 @@ import org.jspecify.annotations.Nullable;
       }
       queue.reevaluateBuffer(rendererPositionUs);
     } else {
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "setPlayWhenReadyInternal state: %d", playbackInfo.playbackState);
+
       if (playbackInfo.playbackState == Player.STATE_READY) {
         mediaClock.start();
         startRenderers();
@@ -1411,6 +1422,10 @@ import org.jspecify.annotations.Nullable;
     } else {
       rendererPositionUs = mediaClock.syncAndGetPositionUs(isReadingAhead());
       long periodPositionUs = playingPeriodHolder.toPeriodTime(rendererPositionUs);
+
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE2, TAG, "updatePlaybackPositions rendererPositionUs: %d  (periodPositionUs: %d)", rendererPositionUs, periodPositionUs);
+
       maybeTriggerPendingMessages(playbackInfo.positionUs, periodPositionUs);
       if (mediaClock.hasSkippedSilenceSinceLastCall()) {
         // Only report silence skipping if there isn't already another discontinuity.
@@ -1512,11 +1527,18 @@ import org.jspecify.annotations.Nullable;
         // reading ahead into the next stream or is waiting for the next stream. This is to avoid
         // getting stuck if tracks in the current period have uneven durations and are still being
         // read by another renderer. See: https://github.com/google/ExoPlayer/issues/1874.
+
+        // MIREGO
+        Log.v(Log.LOG_LEVEL_VERBOSE4, TAG,"renderer.render %s pos %d us  elapsed realtime: %d us", renderer, rendererPositionUs, rendererPositionElapsedRealtimeUs);
+
         renderersEnded = renderersEnded && renderer.isEnded();
         boolean allowsPlayback = renderer.allowsPlayback(playingPeriodHolder);
         maybeTriggerOnRendererReadyChanged(/* rendererIndex= */ i, allowsPlayback);
         renderersAllowPlayback = renderersAllowPlayback && allowsPlayback;
         if (!allowsPlayback) {
+          // MIREGO
+          Log.v(Log.LOG_LEVEL_VERBOSE2, TAG, "doSomeWork !allowsPlayback: mediaPeriod start: %d  duration: %d", playingPeriodHolder.info.startPositionUs, playingPeriodHolder.info.durationUs);
+
           maybeThrowRendererStreamError(/* rendererIndex= */ i);
         }
       }
@@ -1544,6 +1566,9 @@ import org.jspecify.annotations.Nullable;
       stopRenderers();
     } else if (playbackInfo.playbackState == Player.STATE_BUFFERING
         && shouldTransitionToReadyState(renderersAllowPlayback)) {
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "doSomeWork setState STATE_READY");
+
       setState(Player.STATE_READY);
       pendingRecoverableRendererError = null; // Any pending error was successfully recovered from.
       if (shouldPlayWhenReady()) {
@@ -1556,6 +1581,9 @@ import org.jspecify.annotations.Nullable;
         && !(enabledRendererCount == 0 ? isTimelineReady() : renderersAllowPlayback)) {
       updateRebufferingState(
           /* isRebuffering= */ shouldPlayWhenReady(), /* resetLastRebufferRealtimeMs= */ false);
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "doSomeWork setState BUFFERING");
+
       setState(Player.STATE_BUFFERING);
       if (isRebuffering) {
         notifyTrackSelectionRebuffer();
@@ -1988,6 +2016,10 @@ import org.jspecify.annotations.Nullable;
         playingMediaPeriod == null
             ? MediaPeriodQueue.INITIAL_RENDERER_POSITION_OFFSET_US + periodPositionUs
             : playingMediaPeriod.toRendererTime(periodPositionUs);
+
+    // MIREGO
+    Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "resetRendererPosition: %d", rendererPositionUs);
+
     mediaClock.resetPosition(rendererPositionUs);
     for (RendererHolder rendererHolder : renderers) {
       rendererHolder.resetPosition(
@@ -3140,6 +3172,9 @@ import org.jspecify.annotations.Nullable;
       // We don't have a successor to advance the reading period to or we want to let them end
       // intentionally to pause at the end of the period.
       if (readingPeriodHolder.info.isFinal || pendingPauseAtEndOfPeriod) {
+        // MIREGO
+        Log.v(Log.LOG_LEVEL_VERBOSE2, TAG, "maybeUpdateReadingPeriod readingPeriodHolder.info.isFinal: %s pendingPauseAtEndOfPeriod: %s", readingPeriodHolder.info.isFinal, pendingPauseAtEndOfPeriod);
+
         for (RendererHolder renderer : renderers) {
           if (!renderer.isReadingFromPeriod(readingPeriodHolder)) {
             continue;
@@ -3152,6 +3187,11 @@ import org.jspecify.annotations.Nullable;
                         && readingPeriodHolder.info.durationUs != C.TIME_END_OF_SOURCE
                     ? readingPeriodHolder.getRendererOffset() + readingPeriodHolder.info.durationUs
                     : C.TIME_UNSET;
+
+            //MIREGO
+            Log.v(Log.LOG_LEVEL_VERBOSE2, TAG, "maybeUpdateReadingPeriod setCurrentStreamFinal renderer: %s streamEndPositionUs: %d  duration: %d",
+                renderer, streamEndPositionUs, readingPeriodHolder.info.durationUs);
+
             renderer.setCurrentStreamFinal(readingPeriodHolder, streamEndPositionUs);
           }
         }
@@ -3160,6 +3200,9 @@ import org.jspecify.annotations.Nullable;
     }
 
     if (!haveAllRenderersFinishedReading(queue.getEarliestReadingPeriod())) {
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE2, TAG, "maybeUpdateReadingPeriod not finished reading. Period durationUs: %d  rendererOffset: %d",
+          readingPeriodHolder.info.durationUs, readingPeriodHolder.getRendererOffset());
       return;
     }
 
@@ -3168,6 +3211,10 @@ import org.jspecify.annotations.Nullable;
       // Reading period has already advanced to pre-warming period.
       return;
     }
+
+    // MIREGO
+    Log.v(Log.LOG_LEVEL_VERBOSE2, TAG, "maybeUpdateReadingPeriod finished reading. Period durationUs: %d  rendererOffset: %d  next prepared: %s",
+        readingPeriodHolder.info.durationUs, readingPeriodHolder.getRendererOffset(), readingPeriodHolder.getNext().prepared);
 
     if (!readingPeriodHolder.getNext().prepared
         && rendererPositionUs < readingPeriodHolder.getNext().getStartPositionRendererTime()) {
@@ -3213,6 +3260,9 @@ import org.jspecify.annotations.Nullable;
         && ((hasSecondaryRenderers && prewarmingMediaPeriodDiscontinuity != C.TIME_UNSET)
             || readingPeriodHolder.mediaPeriod.readDiscontinuity() != C.TIME_UNSET)) {
       prewarmingMediaPeriodDiscontinuity = C.TIME_UNSET;
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE2, TAG, "maybeUpdateReadingPeriod new period discontinuity");
+
       // The new period starts with a discontinuity, so unless a pre-warming renderer is handling
       // the discontinuity, the renderers will play out all data, then
       // be disabled and re-enabled when they start playing the next period.
@@ -3464,6 +3514,11 @@ import org.jspecify.annotations.Nullable;
               && newPlayingPeriodHolder.info.id.adGroupIndex == C.INDEX_UNSET
               && playbackInfo.periodId.nextAdGroupIndex
                   != newPlayingPeriodHolder.info.id.nextAdGroupIndex;
+
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "maybeUpdatePlayingPeriod changing period  start: %d  duration: %d  isCancelledSSAIAdTransition: %s",
+          newPlayingPeriodHolder.info.startPositionUs, newPlayingPeriodHolder.info.durationUs, isCancelledSSAIAdTransition);
+
       playbackInfo =
           handlePositionDiscontinuity(
               newPlayingPeriodHolder.info.id,
@@ -3569,6 +3624,10 @@ import org.jspecify.annotations.Nullable;
         return false;
       }
     }
+
+    // MIREGO
+    Log.v(Log.LOG_LEVEL_VERBOSE3, TAG, "hasReadingPeriodFinishedReading returns true");
+
     return true;
   }
 
@@ -3855,6 +3914,10 @@ import org.jspecify.annotations.Nullable;
       long startPositionUs)
       throws ExoPlaybackException {
     RendererHolder renderer = renderers[rendererIndex];
+
+    // MIREGO
+    Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "enableRenderer %s", renderer);
+
     if (renderer.isRendererEnabled()) {
       return;
     }
@@ -3899,7 +3962,13 @@ import org.jspecify.annotations.Nullable;
         /* mediaPeriod= */ periodHolder);
     // Start the renderer if playing and the Playing and Reading periods are the same.
     if (playing && arePlayingAndReadingTheSamePeriod) {
+
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "renderer.start() %s", renderer);
+
       renderer.start();
+    } else { // MIREGO ADDED ELSE BLOCK
+      Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "not starting renderer %s (not playing playWhenReady: %s state: %d)", renderer, shouldPlayWhenReady(), playbackInfo.playbackState);
     }
   }
 

@@ -16,6 +16,7 @@
 package androidx.media3.exoplayer.audio;
 
 import static android.os.Build.VERSION.SDK_INT;
+import static androidx.media3.common.C.AUDIO_SESSION_ID_UNSET;
 import static androidx.media3.exoplayer.DecoderReuseEvaluation.DISCARD_REASON_MAX_INPUT_SIZE_EXCEEDED;
 import static androidx.media3.exoplayer.DecoderReuseEvaluation.REUSE_RESULT_NO;
 import static com.google.common.base.MoreObjects.firstNonNull;
@@ -59,6 +60,7 @@ import androidx.media3.exoplayer.FormatHolder;
 import androidx.media3.exoplayer.MediaClock;
 import androidx.media3.exoplayer.PlayerMessage.Target;
 import androidx.media3.exoplayer.RendererCapabilities;
+import androidx.media3.exoplayer.RendererConfiguration;
 import androidx.media3.exoplayer.audio.AudioRendererEventListener.EventDispatcher;
 import androidx.media3.exoplayer.audio.AudioSink.InitializationException;
 import androidx.media3.exoplayer.audio.AudioSink.WriteException;
@@ -142,6 +144,9 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
   @SuppressWarnings("ValueClassIdentity")
   private final IdentityHashMap<Format, Integer> pendingEncoderPaddingByFormat =
       new IdentityHashMap<>();
+
+  // MIREGO: use a distinct session for tunneling
+  private Pair<Integer, Integer> audioSessionIds = new Pair(AUDIO_SESSION_ID_UNSET, AUDIO_SESSION_ID_UNSET);
 
   private int codecMaxInputSize;
   private boolean codecNeedsVorbisToAndroidChannelMappingWorkaround;
@@ -508,12 +513,21 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
     return audioSink.supportsFormat(format);
   }
 
+  @Override // MIREGO: added - fix format issue when switching from decrypt-only to bypass
+  protected void initBypass(Format format) {
+    decryptOnlyCodecFormat = null; //avoid forcing audioSink format to an obsolete value
+    super.initBypass(format);
+  }
+
   @Override
   protected MediaCodecAdapter.Configuration getMediaCodecConfiguration(
       MediaCodecInfo codecInfo,
       Format format,
       @Nullable MediaCrypto crypto,
       float codecOperatingRate) {
+    // MIREGO
+    Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "getMediaCodecConfiguration format: %s", format);
+
     codecMaxInputSize = getCodecMaxInputSize(codecInfo, format, getStreamFormats());
     codecNeedsVorbisToAndroidChannelMappingWorkaround =
         codecNeedsVorbisToAndroidChannelMappingWorkaround(codecInfo.name);
@@ -524,6 +538,11 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
         MimeTypes.AUDIO_RAW.equals(codecInfo.mimeType)
             && !MimeTypes.AUDIO_RAW.equals(format.sampleMimeType);
     decryptOnlyCodecFormat = decryptOnlyCodecEnabled ? format : null;
+
+    // MIREGO
+    Log.v(Log.LOG_LEVEL_VERBOSE1, TAG,"getMediaCodecConfiguration codecInfo.mimeType: %s format.sampleMimeType: %s decryptOnlyCodecFormat: %s",
+        codecInfo.mimeType, format.sampleMimeType, decryptOnlyCodecFormat);
+
     return MediaCodecAdapter.Configuration.createForAudioDecoding(
         codecInfo, mediaFormat, format, crypto, loudnessCodecController);
   }
@@ -655,7 +674,12 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
   protected void onOutputFormatChanged(Format format, @Nullable MediaFormat mediaFormat)
       throws ExoPlaybackException {
     Format audioSinkInputFormat;
-    @Nullable ImmutableIntArray channelMap = null;
+      @Nullable ImmutableIntArray channelMap = null;
+
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE1, TAG,"onOutputFormatChanged format: %s decryptOnlyCodecFormat: %s codec: %s", format, decryptOnlyCodecFormat, getCodec());
+
+
     if (decryptOnlyCodecFormat != null) { // Direct playback with a codec for decryption.
       audioSinkInputFormat = decryptOnlyCodecFormat;
     } else if (getCodec() == null) { // Direct playback with codec bypass.
@@ -768,6 +792,7 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
     } else {
       audioSink.disableTunneling();
     }
+    updateLoudnessCodecControllerAudioSessionId(); // MIREGO: use a distinct session for tunneling
     audioSink.setPlayerId(getPlayerId());
     audioSink.setClock(getClock());
     audioSink.setListener(new AudioSinkListener());
@@ -799,6 +824,9 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
 
   @Override
   protected void onStopped() {
+    // MIREGO
+    Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "onStopped()");
+
     updateCurrentPosition();
     isStarted = false;
     audioSink.pause();
@@ -944,6 +972,10 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
     // buffer is skipped, dropped, or written.
     nextBufferToWritePresentationTimeUs = C.TIME_UNSET;
 
+    // MIREGO
+    Log.v(Log.LOG_LEVEL_VERBOSE2, TAG, "processOutputBuffer presentationTime: %d sampleCount: %d (decryptOnlyCodecFormat %s  bufferFlags: %d isDecodeOnlyBuffer %s)",
+        bufferPresentationTimeUs, sampleCount, decryptOnlyCodecFormat, bufferFlags, isDecodeOnlyBuffer);
+
     if (decryptOnlyCodecFormat != null
         && (bufferFlags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
       // Discard output buffers from the passthrough (raw) decoder containing codec specific data.
@@ -1006,6 +1038,9 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
     boolean fullyConsumed = processOutputBufferResultHolder.get();
 
     if (fullyConsumed) {
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE3, TAG, "processOutputBuffer fully consumed");
+
       if (codec != null) {
         if (DEBUG_LOG_ENABLED) {
           Log.d(
@@ -1082,7 +1117,8 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
         audioSink.setSkipSilenceEnabled((Boolean) checkNotNull(message));
         break;
       case MSG_SET_AUDIO_SESSION_ID:
-        setAudioSessionId((int) checkNotNull(message));
+        // MIREGO: use a distinct session for tunneling
+        setAudioSessionId((Pair<Integer, Integer>) checkNotNull(message));
         break;
       case MSG_SET_PRIORITY:
         rendererPriority = (int) checkNotNull(message);
@@ -1235,10 +1271,19 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
     return mediaFormat;
   }
 
-  private void setAudioSessionId(int audioSessionId) {
-    audioSink.setAudioSessionId(audioSessionId);
+  // MIREGO: use a distinct session for tunneling
+  private void setAudioSessionId(Pair<Integer, Integer> audioSessionIds) {
+    this.audioSessionIds = audioSessionIds;
+    audioSink.setAudioSessionId(audioSessionIds.first, audioSessionIds.second);
+    updateLoudnessCodecControllerAudioSessionId();
+  }
+
+  // MIREGO: use a distinct session for tunneling
+  private void updateLoudnessCodecControllerAudioSessionId() {
     if (SDK_INT >= 35 && loudnessCodecController != null) {
-      loudnessCodecController.setAudioSessionId(audioSessionId);
+      if (getState() == STATE_ENABLED) {
+        loudnessCodecController.setAudioSessionId(getConfiguration().tunneling ? audioSessionIds.second : audioSessionIds.first);
+      }
     }
   }
 
@@ -1344,12 +1389,12 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
       eventDispatcher.audioTrackReleased(audioTrackConfig);
     }
 
+    // MIREGO: use a distinct session for tunneling
     @Override
-    public void onAudioSessionIdChanged(int audioSessionId) {
-      if (SDK_INT >= 35 && loudnessCodecController != null) {
-        loudnessCodecController.setAudioSessionId(audioSessionId);
-      }
-      eventDispatcher.audioSessionIdChanged(audioSessionId);
+    public void onAudioSessionIdChanged(int audioSessionId, int tunnelingAudioSessionId) {
+      audioSessionIds = new Pair<>(audioSessionId, tunnelingAudioSessionId);
+      updateLoudnessCodecControllerAudioSessionId();
+      eventDispatcher.audioSessionIdChanged(audioSessionId, tunnelingAudioSessionId);
     }
   }
 }

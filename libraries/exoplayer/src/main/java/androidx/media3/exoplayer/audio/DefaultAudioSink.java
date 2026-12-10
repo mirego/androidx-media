@@ -18,6 +18,7 @@ package androidx.media3.exoplayer.audio;
 import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.common.util.Util.constrainValue;
 import static androidx.media3.common.util.Util.msToUs;
+import static androidx.media3.common.util.Util.workaroundAudioVolumePlatformGlitch;
 import static androidx.media3.exoplayer.audio.AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
@@ -41,6 +42,7 @@ import androidx.media3.common.AuxEffectInfo;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.PlaybackException;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.audio.AudioProcessingPipeline;
@@ -614,6 +616,7 @@ public final class DefaultAudioSink implements AudioSink {
   private boolean playing;
   private boolean externalAudioSessionIdProvided;
   private int audioSessionId;
+  private int tunnelingAudioSessionId; // MIREGO: use a distinct session for tunneling
   private boolean pendingAudioSessionIdChangeConfirmation;
   private AuxEffectInfo auxEffectInfo;
   private @Nullable AudioDeviceInfo preferredDevice;
@@ -644,6 +647,7 @@ public final class DefaultAudioSink implements AudioSink {
     volumeRampBuffer = AudioProcessor.EMPTY_BUFFER;
     volume = 1f;
     audioSessionId = C.AUDIO_SESSION_ID_UNSET;
+    tunnelingAudioSessionId = C.AUDIO_SESSION_ID_UNSET; // MIREGO: use a distinct session for tunneling
     auxEffectInfo = new AuxEffectInfo(AuxEffectInfo.NO_AUX_EFFECT_ID, 0f);
     mediaPositionParameters =
         new MediaPositionParameters(
@@ -730,8 +734,17 @@ public final class DefaultAudioSink implements AudioSink {
       return CURRENT_POSITION_NOT_SET;
     }
     long positionUs = audioOutput.getPositionUs();
-    positionUs = min(positionUs, configuration.framesToDurationUs(getWrittenFrames()));
-    return applySkipping(applyMediaPositionParameters(positionUs), positionUs);
+    long framesToDuration = configuration.framesToDurationUs(getWrittenFrames());
+    long savedPos = positionUs; // MIREGO added to log
+    positionUs = min(positionUs, framesToDuration);
+
+    long result = applySkipping(applyMediaPositionParameters(positionUs), positionUs);
+
+    // MIREGO
+    Log.v(Log.LOG_LEVEL_VERBOSE2, TAG, "getCurrentPosition %d ms (savedPos: %d) frames to duration: %d ms result: %d ms  skipped frames: %d  delta: %d",
+        positionUs / 1000, savedPos / 1000, framesToDuration / 1000, result / 1000, audioProcessorChain.getSkippedOutputFrameCount(), (framesToDuration - positionUs) / 1000);
+
+    return result;
   }
 
   @SuppressWarnings("deprecation") // Supporting deprecated preferredBufferSizeOverride config
@@ -745,6 +758,9 @@ public final class DefaultAudioSink implements AudioSink {
     maybeAddAudioOutputProviderListener();
 
     Format inputFormat = audioSinkConfig.format;
+    // MIREGO
+    Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "configure audiosink format: %s", inputFormat);
+
     if (MimeTypes.AUDIO_RAW.equals(inputFormat.sampleMimeType)) {
       checkArgument(Util.isEncodingLinearPcm(inputFormat.pcmEncoding));
 
@@ -787,6 +803,9 @@ public final class DefaultAudioSink implements AudioSink {
                       : Format.NO_VALUE)
               .build();
       outputPcmFrameSize = Util.getPcmFrameSize(outputFormat.encoding, outputFormat.channelCount);
+
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "configure audiosink OUTPUT_MODE_PCM outputFormat: %s", outputFormat);
     } else {
       // Audio processing is not supported in offload or passthrough mode.
       audioProcessingPipeline = new AudioProcessingPipeline(ImmutableList.of());
@@ -932,8 +951,16 @@ public final class DefaultAudioSink implements AudioSink {
     startMediaTimeUsNeedsInit = true;
 
     int newAudioSessionId = audioOutput.getAudioSessionId();
-    boolean audioSessionIdChanged = newAudioSessionId != audioSessionId;
-    audioSessionId = newAudioSessionId;
+
+    // MIREGO: use a distinct session for tunneling
+    boolean audioSessionIdChanged;
+    if (tunneling) {
+      audioSessionIdChanged = newAudioSessionId != tunnelingAudioSessionId;
+      tunnelingAudioSessionId = newAudioSessionId;
+    } else {
+      audioSessionIdChanged = newAudioSessionId != audioSessionId;
+      audioSessionId = newAudioSessionId;
+    }
 
     if (listener != null) {
       listener.onAudioTrackInitialized(configuration.buildAudioTrackConfig());
@@ -941,17 +968,18 @@ public final class DefaultAudioSink implements AudioSink {
         pendingAudioSessionIdChangeConfirmation = true;
         configuration =
             configuration.copyWithOutputConfig(
-                configuration.outputConfig.buildUpon().setAudioSessionId(audioSessionId).build());
+                configuration.outputConfig.buildUpon().setAudioSessionId(newAudioSessionId).build());
         if (pendingConfiguration != null) {
           pendingConfiguration =
               pendingConfiguration.copyWithOutputConfig(
                   pendingConfiguration
                       .outputConfig
                       .buildUpon()
-                      .setAudioSessionId(audioSessionId)
+                      .setAudioSessionId(newAudioSessionId)
                       .build());
         }
-        listener.onAudioSessionIdChanged(audioSessionId);
+        // MIREGO: use a distinct session for tunneling
+        listener.onAudioSessionIdChanged(audioSessionId, tunnelingAudioSessionId);
       }
     }
 
@@ -971,6 +999,10 @@ public final class DefaultAudioSink implements AudioSink {
     startMediaTimeUsNeedsSync = true;
   }
 
+  //MIREGO: added
+  private long saved_expectedPresentationTimeUs = 0;
+  private long saved_presentationTimeUs = 0;
+  private long saved_submittedFrames = 0;
   @Override
   @SuppressWarnings("ReferenceEquality")
   public boolean handleBuffer(
@@ -979,7 +1011,13 @@ public final class DefaultAudioSink implements AudioSink {
     checkArgument(inputBuffer == null || buffer == inputBuffer);
 
     if (pendingConfiguration != null) {
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "handleBuffer pendingConfiguration drainToEndOfStream()");
+
       if (!drainToEndOfStream()) {
+        // MIREGO
+        Log.v(Log.LOG_LEVEL_VERBOSE2, TAG, "handleBuffer pendingConfiguration draining, data still pending");
+
         // There's still pending data in audio processors to write to the output.
         return false;
       } else if (audioOutput != null
@@ -993,10 +1031,19 @@ public final class DefaultAudioSink implements AudioSink {
         playPendingData();
         if (hasPendingData()) {
           // We're waiting for playout on the current audio output to finish.
+
+          // MIREGO
+          Log.v(Log.LOG_LEVEL_VERBOSE2, TAG, "handleBuffer pendingConfiguration playing pending data");
+
           return false;
         }
+        // MIREGO
+        Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "handleBuffer pendingConfiguration flushing");
         flush(/* resetEncoderDelayPadding= */ false);
       } else {
+        // MIREGO
+        Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "handleBuffer pendingConfiguration reusing audio track");
+
         // The current audio output can be reused for the new configuration.
         configuration = pendingConfiguration;
         pendingConfiguration = null;
@@ -1023,6 +1070,17 @@ public final class DefaultAudioSink implements AudioSink {
           // Not yet ready for initialization of a new audio output.
           return false;
         }
+
+        // MIREGO workaround volume issue on buggy platform. It's possible something stays stuck after starting another app on the device. Creating and releasing an audioTrack seems to solve it.
+        if (workaroundAudioVolumePlatformGlitch) {
+          workaroundAudioVolumePlatformGlitch = false;
+          audioOutput.release();
+          audioOutput = null;
+          return false;
+        }
+
+        // MIREGO
+        Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "handleBuffer pendingConfiguration reusing audio track");
       } catch (InitializationException e) {
         if (e.isRecoverable) {
           throw e; // Do not delay the exception if it can be recovered at higher level.
@@ -1061,6 +1119,8 @@ public final class DefaultAudioSink implements AudioSink {
         // If this is the first encoded sample, calculate the sample size in frames.
         framesPerEncodedSample =
             ExtractorUtil.getFramesPerEncodedSample(configuration.outputConfig.encoding, buffer);
+        // MIREGO
+        Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "handleBuffer framesPerEncodedSample %d", framesPerEncodedSample);
         if (framesPerEncodedSample == 0) {
           // We still don't know the number of frames per sample, so drop the buffer.
           // For TrueHD this can occur after some seek operations, as not every sample starts with
@@ -1084,6 +1144,21 @@ public final class DefaultAudioSink implements AudioSink {
           startMediaTimeUs
               + configuration.inputFramesToDurationUs(
                   getSubmittedFrames() - trimmingAudioProcessor.getTrimmedFrameCount());
+
+      // MIREGO START
+      Log.v(Log.LOG_LEVEL_VERBOSE3, TAG, "handleBuffer expectVsPresTime: %d (%d - %d)  expectedPresTimeUs delta: %d  presTimeUs delta: %d",
+          expectedPresentationTimeUs - presentationTimeUs, expectedPresentationTimeUs, presentationTimeUs,
+          expectedPresentationTimeUs - saved_expectedPresentationTimeUs,
+          presentationTimeUs - saved_presentationTimeUs);
+
+      Log.v(Log.LOG_LEVEL_VERBOSE3, TAG, "handleBuffer getSubmittedFrames: %d submittedFramesDelta: %d  getTrimmedFrameCount: %d startMediaTimeUs: %d",
+          getSubmittedFrames(), getSubmittedFrames() - saved_submittedFrames, trimmingAudioProcessor.getTrimmedFrameCount(), startMediaTimeUs);
+
+      saved_expectedPresentationTimeUs = expectedPresentationTimeUs;
+      saved_presentationTimeUs = presentationTimeUs;
+      saved_submittedFrames = getSubmittedFrames();
+      // MIREGO END
+
       if (!startMediaTimeUsNeedsSync
           && Math.abs(expectedPresentationTimeUs - presentationTimeUs) > 200000) {
         if (listener != null) {
@@ -1112,8 +1187,12 @@ public final class DefaultAudioSink implements AudioSink {
 
       if (configuration.isPcm()) {
         submittedPcmBytes += buffer.remaining();
+        // MIREGO
+        Log.v(Log.LOG_LEVEL_VERBOSE4, TAG, "handleBuffer submittedPcmBytes: %d", submittedPcmBytes);
       } else {
         submittedEncodedFrames += (long) framesPerEncodedSample * encodedAccessUnitCount;
+        // MIREGO
+        Log.v(Log.LOG_LEVEL_VERBOSE4, TAG, "handleBuffer submittedEncodedFrames: %d", submittedEncodedFrames);
       }
 
       inputBuffer = buffer;
@@ -1127,6 +1206,10 @@ public final class DefaultAudioSink implements AudioSink {
     if (!inputBuffer.hasRemaining()) {
       inputBuffer = null;
       inputBufferAccessUnitCount = 0;
+
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE3, TAG, "handleBuffer !inputBuffer.hasRemaining()");
+
       return true;
     }
 
@@ -1248,6 +1331,10 @@ public final class DefaultAudioSink implements AudioSink {
         drainOutputBuffer(avSyncPresentationTimeUs);
         if (outputBuffer != null) {
           // drainOutputBuffer method is providing back pressure.
+
+          // MIREGO
+          Log.v(Log.LOG_LEVEL_VERBOSE3, TAG, "processBuffers remaining input");
+
           return;
         }
       }
@@ -1310,6 +1397,8 @@ public final class DefaultAudioSink implements AudioSink {
    * @return Whether the buffers have been fully drained.
    */
   private boolean drainToEndOfStream() throws WriteException {
+    // MIREGO
+    Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "drainToEndOfStream");
     if (hasTrimmingWork()) {
       processBuffers(C.TIME_END_OF_SOURCE);
       if ((inputBuffer != null && inputBuffer.hasRemaining())
@@ -1380,6 +1469,10 @@ public final class DefaultAudioSink implements AudioSink {
   @SuppressWarnings("ReferenceEquality")
   private void drainOutputBuffer(long avSyncPresentationTimeUs) throws WriteException {
     if (outputBuffer == null) {
+
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE2, TAG, "writeBuffer outputBuffer == null");
+
       return;
     }
     if (writeExceptionPendingExceptionHolder.shouldWaitBeforeRetry()) {
@@ -1391,6 +1484,9 @@ public final class DefaultAudioSink implements AudioSink {
       fullyHandled =
           audioOutput.write(outputBuffer, inputBufferAccessUnitCount, avSyncPresentationTimeUs);
     } catch (AudioOutput.WriteException e) {
+      // MIREGO error reporting
+      Log.e(TAG, new PlaybackException("DefaultAudioSink write error " + e.errorCode, new RuntimeException(), PlaybackException.ERROR_CODE_AUDIO_SINK_WRITE));
+
       // Treat a write error on a previously successful offload channel as recoverable
       // without disabling offload. Offload will be disabled if offload channel was not successfully
       // written to or when a new AudioOutput is created, if no longer supported.
@@ -1449,6 +1545,8 @@ public final class DefaultAudioSink implements AudioSink {
         writtenEncodedFrames +=
             ((long) framesPerEncodedSample * inputBufferAccessUnitCount)
                 - currentBufferFramesWritten;
+        // MIREGO
+        Log.v(Log.LOG_LEVEL_VERBOSE2, TAG, "writeBuffer writtenEncodedFrames: %d", writtenEncodedFrames);
         currentBufferFramesWritten = 0;
       }
       outputBuffer = null;
@@ -1561,22 +1659,25 @@ public final class DefaultAudioSink implements AudioSink {
     return null;
   }
 
+  // MIREGO: use a distinct session for tunneling
   @Override
   public void setOutputStreamOffsetUs(long outputStreamOffsetUs) {
     this.outputStreamOffsetUs = outputStreamOffsetUs;
   }
 
+  // MIREGO: use a distinct session for tunneling
   @Override
-  public void setAudioSessionId(int audioSessionId) {
+  public void setAudioSessionId(int audioSessionId, int tunnelingAudioSessionId) {
     if (pendingAudioSessionIdChangeConfirmation) {
-      if (this.audioSessionId == audioSessionId) {
+      if ((this.audioSessionId == audioSessionId) && (this.tunnelingAudioSessionId == tunnelingAudioSessionId)) {
         pendingAudioSessionIdChangeConfirmation = false;
       } else {
         return;
       }
     }
-    if (this.audioSessionId != audioSessionId) {
+    if ((this.audioSessionId != audioSessionId) || (this.tunnelingAudioSessionId != tunnelingAudioSessionId)) {
       this.audioSessionId = audioSessionId;
+      this.tunnelingAudioSessionId = tunnelingAudioSessionId;
       externalAudioSessionIdProvided = audioSessionId != C.AUDIO_SESSION_ID_UNSET;
       reconfigureAndFlush();
     }
@@ -1715,6 +1816,10 @@ public final class DefaultAudioSink implements AudioSink {
   @Override
   public void pause() {
     playing = false;
+
+    // MIREGO
+    Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "pause()");
+
     if (isAudioOutputInitialized()) {
       audioOutput.pause();
     }
@@ -1875,6 +1980,12 @@ public final class DefaultAudioSink implements AudioSink {
         shouldApplyAudioProcessorPlaybackParameters()
             ? audioProcessorChain.applySkipSilenceEnabled(skipSilenceEnabled)
             : DEFAULT_SKIP_SILENCE;
+
+    // MIREGO
+    long audioTrackPositionUs = configuration.framesToDurationUs(getWrittenFrames());
+    Log.v(Log.LOG_LEVEL_VERBOSE3, TAG, "mediaPositionParametersCheckpoints.add mediaTimeUs: %d  framesToDurationUs: %d  writtenFrames: %d",
+        max(0, presentationTimeUs), audioTrackPositionUs, writtenEncodedFrames);
+
     mediaPositionParametersCheckpoints.add(
         new MediaPositionParameters(
             audioProcessorPlaybackParameters,
@@ -1926,6 +2037,11 @@ public final class DefaultAudioSink implements AudioSink {
         && positionUs >= mediaPositionParametersCheckpoints.getFirst().audioOutputPositionUs) {
       // We are playing (or about to play) media with the new parameters, so update them.
       mediaPositionParameters = mediaPositionParametersCheckpoints.remove();
+
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE3, TAG, "applyMediaPositionParameters switch mediaTimeUs: %d audioTrackPositionUs: %d  params: %f %f", mediaPositionParameters.mediaTimeUs,
+          mediaPositionParameters.audioOutputPositionUs, mediaPositionParameters.playbackParameters.speed,
+          mediaPositionParameters.playbackParameters.pitch);
     }
 
     long playoutDurationSinceLastCheckpointUs =
@@ -1942,6 +2058,9 @@ public final class DefaultAudioSink implements AudioSink {
           actualMediaDurationSinceLastCheckpointUs - estimatedMediaDurationSinceLastCheckpointUs;
       return currentMediaPositionUs;
     } else {
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE2, TAG, "applyMediaPositionParameters configured with new parameters");
+
       // The processor chain has been configured with new parameters, but we're still playing audio
       // that was processed using previous parameters. We can't scale the playout duration using the
       // processor chain in this case, so we fall back to scaling using the previous parameters'
@@ -2052,7 +2171,8 @@ public final class DefaultAudioSink implements AudioSink {
         .setEnablePlaybackParameters(preferAudioOutputPlaybackParameters)
         .setEnableOffload(offloadMode != AudioSink.OFFLOAD_MODE_DISABLED)
         .setPreferredDevice(preferredDevice)
-        .setAudioSessionId(audioSessionId)
+        // MIREGO: use a distinct session for tunneling
+        .setAudioSessionId(tunneling ? tunnelingAudioSessionId : audioSessionId)
         .setEnableTunneling(tunneling)
         .setPreferredBufferSize(preferredBufferSize)
         .setVirtualDeviceId(virtualDeviceId)
@@ -2388,6 +2508,12 @@ public final class DefaultAudioSink implements AudioSink {
     }
 
     public boolean shouldWaitBeforeRetry() {
+      // MIREGO added to workaround a platform issue
+      if (Util.pendingAudioTrackReleaseShouldBlockNewTrackCreation && hasPendingAudioOutputReleases()) {
+        // Wait until other tracks are released to workaround a platform issue
+        return true;
+      }
+
       if (pendingException == null) {
         // No pending exception.
         return false;

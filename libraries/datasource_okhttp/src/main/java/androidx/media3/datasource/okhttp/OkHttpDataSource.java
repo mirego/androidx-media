@@ -24,6 +24,8 @@ import android.net.Uri;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.PlaybackException;
+import androidx.media3.common.util.Assertions;
+import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.BaseDataSource;
@@ -66,6 +68,9 @@ import org.jspecify.annotations.Nullable;
  * construct the instance.
  */
 public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
+
+  // MIREGO: Add tag for logs
+  private static final String TAG = "OkHttpDataSource";
 
   static {
     MediaLibraryInfo.registerModule("media3.datasource.okhttp");
@@ -267,14 +272,22 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
     Response response;
     ResponseBody responseBody;
     Call call = callFactory.newCall(request);
+
+    // MIREGO
+    Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "open dataSource: %s", dataSpec);
+
     try {
       this.response = executeCall(call);
       response = this.response;
       responseBody = checkNotNull(response.body());
       responseByteStream = responseBody.byteStream();
     } catch (IOException e) {
-      throw HttpDataSourceException.createForIOException(
+      // MIREGO START
+      HttpDataSourceException ioException = HttpDataSourceException.createForIOException(
           e, dataSpec, HttpDataSourceException.TYPE_OPEN);
+      Log.e(TAG, "open() ", ioException);
+      throw ioException;
+      // MIREGO END
     }
 
     int responseCode = response.code();
@@ -303,8 +316,11 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
           responseCode == 416
               ? new DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
               : null;
-      throw new InvalidResponseCodeException(
+      HttpDataSourceException e = new InvalidResponseCodeException(
           responseCode, response.message(), cause, headers, dataSpec, errorResponseBody);
+
+      Log.e(TAG, e);  // MIREGO added
+      throw e;
     }
 
     // Check for a valid content type.
@@ -350,8 +366,12 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
     try {
       return readInternal(buffer, offset, length);
     } catch (IOException e) {
-      throw HttpDataSourceException.createForIOException(
+      // MIREGO START
+      HttpDataSourceException ioException = HttpDataSourceException.createForIOException(
           e, castNonNull(dataSpec), HttpDataSourceException.TYPE_READ);
+      Log.e(TAG, "read() ", ioException);
+      throw ioException;
+      // MIREGO END
     }
   }
 

@@ -15015,7 +15015,10 @@ public final class ExoPlayerTest {
                   public void handleMessage(@MessageType int messageType, @Nullable Object message)
                       throws ExoPlaybackException {
                     if (messageType == Renderer.MSG_SET_AUDIO_SESSION_ID) {
-                      configuredAudioSessionIdsOnVideoRenderer.add((int) message);
+                      // MIREGO: the payload is a Pair of <audio session id, tunneling session id>.
+                      @SuppressWarnings("unchecked")
+                      Pair<Integer, Integer> audioSessionIds = (Pair<Integer, Integer>) message;
+                      configuredAudioSessionIdsOnVideoRenderer.add(audioSessionIds.first);
                     }
                     super.handleMessage(messageType, message);
                   }
@@ -16208,7 +16211,10 @@ public final class ExoPlayerTest {
                   public void handleMessage(@MessageType int messageType, @Nullable Object message)
                       throws ExoPlaybackException {
                     if (messageType == Renderer.MSG_SET_AUDIO_SESSION_ID) {
-                      configuredAudioSessionIdsOnAudioRenderer.add((int) message);
+                      // MIREGO: the payload is a Pair of <audio session id, tunneling session id>.
+                      @SuppressWarnings("unchecked")
+                      Pair<Integer, Integer> audioSessionIds = (Pair<Integer, Integer>) message;
+                      configuredAudioSessionIdsOnAudioRenderer.add(audioSessionIds.first);
                     }
                     super.handleMessage(messageType, message);
                   }
@@ -16217,9 +16223,10 @@ public final class ExoPlayerTest {
                   protected void onEnabled(boolean joining, boolean mayRenderStartOfStream)
                       throws ExoPlaybackException {
                     super.onEnabled(joining, mayRenderStartOfStream);
-                    eventHandler.post(() -> eventListener.onAudioSessionIdChanged(12));
-                    eventHandler.post(() -> eventListener.onAudioSessionIdChanged(34));
-                    eventHandler.post(() -> eventListener.onAudioSessionIdChanged(56));
+                    // MIREGO: use a distinct session for tunneling (2nd arg = tunneling id).
+                    eventHandler.post(() -> eventListener.onAudioSessionIdChanged(12, 12));
+                    eventHandler.post(() -> eventListener.onAudioSessionIdChanged(34, 34));
+                    eventHandler.post(() -> eventListener.onAudioSessionIdChanged(56, 56));
                   }
                 });
           }
@@ -16240,7 +16247,10 @@ public final class ExoPlayerTest {
                   public void handleMessage(@MessageType int messageType, @Nullable Object message)
                       throws ExoPlaybackException {
                     if (messageType == Renderer.MSG_SET_AUDIO_SESSION_ID) {
-                      configuredAudioSessionIdsOnVideoRenderer.add((int) message);
+                      // MIREGO: the payload is a Pair of <audio session id, tunneling session id>.
+                      @SuppressWarnings("unchecked")
+                      Pair<Integer, Integer> audioSessionIds = (Pair<Integer, Integer>) message;
+                      configuredAudioSessionIdsOnVideoRenderer.add(audioSessionIds.first);
                     }
                     super.handleMessage(messageType, message);
                   }
@@ -16363,7 +16373,10 @@ public final class ExoPlayerTest {
                   public void handleMessage(@MessageType int messageType, @Nullable Object message)
                       throws ExoPlaybackException {
                     if (messageType == Renderer.MSG_SET_AUDIO_SESSION_ID) {
-                      configuredAudioSessionIdsOnVideoRenderer.add((int) message);
+                      // MIREGO: the payload is a Pair of <audio session id, tunneling session id>.
+                      @SuppressWarnings("unchecked")
+                      Pair<Integer, Integer> audioSessionIds = (Pair<Integer, Integer>) message;
+                      configuredAudioSessionIdsOnVideoRenderer.add(audioSessionIds.first);
                     }
                     super.handleMessage(messageType, message);
                   }

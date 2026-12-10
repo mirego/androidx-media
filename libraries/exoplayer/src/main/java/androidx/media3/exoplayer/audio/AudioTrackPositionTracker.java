@@ -31,6 +31,7 @@ import static java.lang.Math.min;
 import android.media.AudioTrack;
 import androidx.media3.common.C;
 import androidx.media3.common.util.Clock;
+import androidx.media3.common.util.Log;
 import androidx.media3.common.util.Util;
 import java.lang.reflect.Method;
 import org.jspecify.annotations.Nullable;
@@ -130,6 +131,8 @@ import org.jspecify.annotations.Nullable;
   private static final int MAX_PLAYHEAD_OFFSET_COUNT = 10;
   private static final int MIN_PLAYHEAD_OFFSET_SAMPLE_INTERVAL_US = 30_000;
   private static final int MIN_LATENCY_SAMPLE_INTERVAL_US = 50_0000;
+
+  private static final String TAG = "AudioTrackPosTracker"; /* MIREGO */
 
   private final Listener listener;
   private final Clock clock;
@@ -304,6 +307,9 @@ import org.jspecify.annotations.Nullable;
       maybeTriggerOnPositionAdvancingCallback(positionUs);
     }
 
+    //Mirego
+    Log.v(Log.LOG_LEVEL_VERBOSE4, TAG, "getCurrentPositionUs: %d (useGetTimestampMode: %s)", positionUs, useGetTimestampMode);
+
     return positionUs;
   }
 
@@ -420,6 +426,8 @@ import org.jspecify.annotations.Nullable;
       for (int i = 0; i < playheadOffsetCount; i++) {
         smoothedPlayheadOffsetUs += playheadOffsets[i] / playheadOffsetCount;
       }
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE4, TAG,"maybeSampleSyncParams offset: %d us smoothed: %d us", playbackPositionUs - systemTimeUs, smoothedPlayheadOffsetUs);
     }
 
     boolean latencyUpdated = maybeUpdateLatency(systemTimeUs);
@@ -562,6 +570,13 @@ import org.jspecify.annotations.Nullable;
       if (expectRawPlaybackHeadReset) {
         sumRawPlaybackHeadPosition += this.rawPlaybackHeadPosition;
         expectRawPlaybackHeadReset = false;
+      } else if (rawPlaybackHeadPosition == 0) { // MIREGO
+        // MIREGO: workaround issue experienced on a low performance device where the audio track reports a
+        // rawPlaybackHeadPosition of 0 for a few seconds, before getting back to normal (might be stopped in native, but java layer lagging)
+        // we have to avoid incrementing the rawPlaybackHeadWrapCount, otherwise all the remaining timestamps will get rejected.
+        // If after 4GBs of data, we happen to wrap exactly at the position 0, then it will take a few more seconds before getting
+        // a timestamp update, which has no impact
+        return;
       } else if (this.rawPlaybackHeadPosition - rawPlaybackHeadPosition
           >= MIN_RAW_PLAYBACK_HEAD_POSITION_WRAP_DISTANCE) {
         // The value must have wrapped around.

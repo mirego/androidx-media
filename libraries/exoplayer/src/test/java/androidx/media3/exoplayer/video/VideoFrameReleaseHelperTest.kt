@@ -600,6 +600,14 @@ class VideoFrameReleaseHelperTest {
           override fun e(tag: String, message: String, throwable: Throwable?) {
             saveIfThrowableIsFromChoreographer(throwable)
           }
+
+          // MIREGO: added to Log.Logger (verbose levels + error exceptions); the Choreographer
+          // exceptions this test looks for are reported through w/e above, so these are no-ops.
+          override fun v(level: Int, tag: String, message: String) {}
+
+          override fun e(tag: String, exception: Exception) {
+            saveIfThrowableIsFromChoreographer(exception)
+          }
         }
       )
       val playerReference = AtomicReference<ExoPlayer>()

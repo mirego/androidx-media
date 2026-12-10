@@ -30,6 +30,7 @@ import android.media.AudioDeviceInfo;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.util.Pair;
 import androidx.annotation.CallSuper;
 import androidx.annotation.IntDef;
 import androidx.media3.common.AudioAttributes;
@@ -187,7 +188,6 @@ public abstract class DecoderAudioRenderer<
   private long nextBufferToWritePresentationTimeUs;
   private long firstNotReadyTimeMs;
   private boolean hasBeenReady;
-
   private Renderer.@Nullable WakeupListener wakeupListener;
   private @MonotonicNonNull Executor playbackThreadExecutor;
 
@@ -335,6 +335,10 @@ public abstract class DecoderAudioRenderer<
   @Override
   public void render(long positionUs, long elapsedRealtimeUs) throws ExoPlaybackException {
     if (outputStreamEnded) {
+
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "render outputStreamEnded (position: %d)", positionUs);
+
       try {
         audioSink.playToEndOfStream();
         nextBufferToWritePresentationTimeUs = lastBufferInStreamPresentationTimeUs;
@@ -351,6 +355,10 @@ public abstract class DecoderAudioRenderer<
       FormatHolder formatHolder = getFormatHolder();
       flagsOnlyBuffer.clear();
       @ReadDataResult int result = readSource(formatHolder, flagsOnlyBuffer, FLAG_REQUIRE_FORMAT);
+
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "render read format result: %d", result);
+
       if (result == C.RESULT_FORMAT_READ) {
         onInputFormatChanged(formatHolder);
       } else if (result == C.RESULT_BUFFER_READ) {
@@ -375,6 +383,9 @@ public abstract class DecoderAudioRenderer<
 
     if (decoder != null) {
       try {
+        // MIREGO
+        Log.v(Log.LOG_LEVEL_VERBOSE4, TAG, "render drain and feed");
+
         // Rendering loop.
         TraceUtil.beginSection("drainAndFeed");
         while (drainOutputBuffer()) {}
@@ -477,6 +488,9 @@ public abstract class DecoderAudioRenderer<
       }
     }
     if (outputBuffer.isEndOfStream()) {
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE3, TAG, "drainOutputBuffer outputBuffer.isEndOfStream");
+
       if (decoderReinitializationState == REINITIALIZATION_STATE_WAIT_END_OF_STREAM) {
         // We're waiting to re-initialize the decoder, and have now processed all final buffers.
         releaseDecoder();
@@ -516,6 +530,10 @@ public abstract class DecoderAudioRenderer<
           !Objects.equals(inputFormat.sampleMimeType, outputFormat.sampleMimeType)
               ? inputFormat.sampleMimeType
               : null;
+
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "drainOutputBuffer configure audioSink format: %s", outputFormat);
+
       audioSink.configure(
           new AudioSink.AudioSinkConfig.Builder(outputFormat)
               .setOriginalMimeType(originalMimeType)
@@ -529,6 +547,10 @@ public abstract class DecoderAudioRenderer<
     if (audioSink.handleBuffer(
         outputBuffer.data, outputBuffer.timeUs, /* encodedAccessUnitCount= */ 1)) {
       decoderCounters.renderedOutputBufferCount++;
+
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE4, TAG, "drainOutputBuffer audioSink.handleBuffer() rendered buffers count %d", decoderCounters.renderedOutputBufferCount);
+
       outputBuffer.release();
       outputBuffer = null;
       return true;
@@ -567,17 +589,28 @@ public abstract class DecoderAudioRenderer<
         || decoderReinitializationState == REINITIALIZATION_STATE_WAIT_END_OF_STREAM
         || inputStreamEnded) {
       // We need to reinitialize the decoder or the input stream has ended.
+
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "feedInputBuffer needs codec reinit");
+
       return false;
     }
 
     if (inputBuffer == null) {
       inputBuffer = decoder.dequeueInputBuffer();
+
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE3, TAG, "feedInputBuffer dequeueInputBuffer %s", inputBuffer);
+
       if (inputBuffer == null) {
         return false;
       }
     }
 
     if (decoderReinitializationState == REINITIALIZATION_STATE_SIGNAL_END_OF_STREAM) {
+      // MIREGO
+      Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "feedInputBuffer REINITIALIZATION_STATE_SIGNAL_END_OF_STREAM (requeued buffer: %s)", inputBuffer);
+
       inputBuffer.setFlags(C.BUFFER_FLAG_END_OF_STREAM);
       decoder.queueInputBuffer(inputBuffer);
       inputBuffer = null;
@@ -586,7 +619,13 @@ public abstract class DecoderAudioRenderer<
     }
 
     FormatHolder formatHolder = getFormatHolder();
-    switch (readSource(formatHolder, inputBuffer, /* readFlags= */ 0)) {
+
+    // MIREGO START
+    int readResult = readSource(formatHolder, inputBuffer, /* readFlags= */ 0);
+    Log.v(Log.LOG_LEVEL_VERBOSE4, TAG, "feedInputBuffer readSource result: %d", readResult);
+    // MIREGO END
+
+    switch (readResult) {
       case C.RESULT_NOTHING_READ:
         if (hasReadStreamToEnd()) {
           // Notify output queue of the last buffer's timestamp.
@@ -811,7 +850,9 @@ public abstract class DecoderAudioRenderer<
         audioSink.setSkipSilenceEnabled((Boolean) message);
         break;
       case MSG_SET_AUDIO_SESSION_ID:
-        audioSink.setAudioSessionId((Integer) message);
+        // MIREGO: use a distinct session for tunneling
+        Pair<Integer, Integer> sessionIds = (Pair<Integer, Integer>) message;
+        audioSink.setAudioSessionId(sessionIds.first, sessionIds.second);
         break;
       case MSG_SET_PREFERRED_AUDIO_DEVICE:
         audioSink.setPreferredDevice((AudioDeviceInfo) message);
@@ -1027,9 +1068,10 @@ public abstract class DecoderAudioRenderer<
       eventDispatcher.audioTrackReleased(audioTrackConfig);
     }
 
+    // MIREGO: use a distinct session for tunneling
     @Override
-    public void onAudioSessionIdChanged(int audioSessionId) {
-      eventDispatcher.audioSessionIdChanged(audioSessionId);
+    public void onAudioSessionIdChanged(int audioSessionId, int tunnelingAudioSessionId) {
+      eventDispatcher.audioSessionIdChanged(audioSessionId, tunnelingAudioSessionId);
     }
 
     @Override

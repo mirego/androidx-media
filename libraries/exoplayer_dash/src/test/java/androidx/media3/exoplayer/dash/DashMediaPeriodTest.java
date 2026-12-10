@@ -613,7 +613,8 @@ public final class DashMediaPeriodTest {
         mock(PlayerEmsgCallback.class),
         PlayerId.UNSET,
         /* downloadExecutorSupplier= */ null,
-        /* contentSteeringTracker= */ null);
+        /* contentSteeringTracker= */ null,
+        /* MIREGO forceCEAFormatIfMissing= */ false);
   }
 
   private static DashManifest parseManifest(String fileName) throws IOException {

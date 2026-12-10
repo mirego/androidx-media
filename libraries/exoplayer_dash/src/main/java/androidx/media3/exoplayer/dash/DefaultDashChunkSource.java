@@ -26,6 +26,7 @@ import androidx.annotation.CheckResult;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.UriUtil;
 import androidx.media3.common.util.Util;
@@ -73,6 +74,8 @@ import org.jspecify.annotations.Nullable;
 /** A default {@link DashChunkSource} implementation. */
 @UnstableApi
 public class DefaultDashChunkSource implements DashChunkSource {
+
+  private static final String TAG = "DefaultDashChunkSource"; // MIREGO added
 
   /** {@link DashChunkSource.Factory} for {@link DefaultDashChunkSource} instances. */
   public static final class Factory implements DashChunkSource.Factory {
@@ -1104,6 +1107,8 @@ public class DefaultDashChunkSource implements DashChunkSource {
         // The new index continues where the old one ended, with no overlap.
         newSegmentNumShift += oldIndexLastSegmentNum + 1 - newIndexFirstSegmentNum;
       } else if (oldIndexEndTimeUs < newIndexStartTimeUs) {
+        // MIREGO
+        Log.e(TAG, "Manifest error oldIndexEndTimeUs < newIndexStartTimeUs oldIndexStartTimeUs=" + oldIndexStartTimeUs + " oldIndexEndTimeUs=" + oldIndexEndTimeUs + " newIndexStartTimeUs=" + newIndexStartTimeUs);
         // There's a gap between the old index and the new one which means we've slipped behind the
         // live window and can't proceed.
         throw new BehindLiveWindowException();

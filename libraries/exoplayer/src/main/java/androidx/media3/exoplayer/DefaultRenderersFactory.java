@@ -102,7 +102,7 @@ public class DefaultRenderersFactory implements RenderersFactory {
    * The maximum number of frames that can be dropped between invocations of {@link
    * VideoRendererEventListener#onDroppedFrames(int, long)}.
    */
-  public static final int MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY = 50;
+  public static final int MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY = 1;  // MIREGO 1 instead of 50
 
   /**
    * Number of metadata renderers created by default. Chosen to cover at least one metadata track
@@ -447,7 +447,8 @@ public class DefaultRenderersFactory implements RenderersFactory {
    * @param out An array to which the built renderers should be appended.
    */
   protected void buildVideoRenderers(
-      Context context,
+      // MIREGO: Adds ability to use a custom MediaCodecVideoRenderer by providing a custom builder for it.
+      MediaCodecVideoRenderer.Builder videoRendererBuilder,
       @ExtensionRendererMode int extensionRendererMode,
       MediaCodecSelector mediaCodecSelector,
       boolean enableDecoderFallback,
@@ -455,14 +456,18 @@ public class DefaultRenderersFactory implements RenderersFactory {
       VideoRendererEventListener eventListener,
       long allowedVideoJoiningTimeMs,
       ArrayList<Renderer> out) {
-    out.add(
-        createMediaCodecVideoRenderer(
-            context,
-            mediaCodecSelector,
-            enableDecoderFallback,
-            eventHandler,
-            eventListener,
-            allowedVideoJoiningTimeMs));
+    // MIREGO: Adds ability to use a custom MediaCodecVideoRenderer by providing a custom builder for it.
+    videoRendererBuilder
+        .setCodecAdapterFactory(getCodecAdapterFactory())
+        .setMediaCodecSelector(mediaCodecSelector)
+        .setAllowedJoiningTimeMs(allowedVideoJoiningTimeMs)
+        .setEnableDecoderFallback(enableDecoderFallback)
+        .setEventHandler(eventHandler)
+        .setEventListener(eventListener)
+        .setMaxDroppedFramesToNotify(MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY)
+        .experimentalSetLateThresholdToDropDecoderInputUs(lateThresholdToDropDecoderInputUs)
+        .setEarlySchedulingThresholdUs(videoRendererEarlySchedulingThresholdUs);
+    out.add(videoRendererBuilder.build());
 
     if (extensionRendererMode == EXTENSION_RENDERER_MODE_OFF) {
       return;
@@ -559,6 +564,28 @@ public class DefaultRenderersFactory implements RenderersFactory {
       // The extension is present, but instantiation failed.
       throw new IllegalStateException("Error instantiating FFmpeg extension", e);
     }
+  }
+
+  // MIREGO: Custom MediaCodecVideoRenderer builder
+  protected void buildVideoRenderers(
+      Context context,
+      @ExtensionRendererMode int extensionRendererMode,
+      MediaCodecSelector mediaCodecSelector,
+      boolean enableDecoderFallback,
+      Handler eventHandler,
+      VideoRendererEventListener eventListener,
+      long allowedVideoJoiningTimeMs,
+      ArrayList<Renderer> out) {
+    buildVideoRenderers(
+        new MediaCodecVideoRenderer.Builder(context),
+        extensionRendererMode,
+        mediaCodecSelector,
+        enableDecoderFallback,
+        eventHandler,
+        eventListener,
+        allowedVideoJoiningTimeMs,
+        out
+    );
   }
 
   /**

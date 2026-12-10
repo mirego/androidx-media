@@ -31,6 +31,7 @@ import androidx.media3.common.Timeline.Period;
 import androidx.media3.common.Timeline.Window;
 import androidx.media3.common.util.HandlerWrapper;
 import androidx.media3.exoplayer.ExoPlayer.PreloadConfiguration;
+import androidx.media3.common.util.Log;
 import androidx.media3.exoplayer.analytics.AnalyticsCollector;
 import androidx.media3.exoplayer.source.MediaPeriod;
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId;
@@ -70,7 +71,11 @@ import org.jspecify.annotations.Nullable;
    *       original timestamp of the media is still visible.
    * </ul>
    */
-  public static final long INITIAL_RENDERER_POSITION_OFFSET_US = 1_000_000_000_000L;
+  // MIREGO decreased significantly, was creating an issue with an AC3 codec
+  public static final long INITIAL_RENDERER_POSITION_OFFSET_US = 1_000_000_000L;
+
+  //MIREGO: added
+  private static final String TAG = "MediaCodecRenderer";
 
   /**
    * Limits the maximum number of periods to buffer ahead of the current playing period. The
@@ -443,6 +448,8 @@ import org.jspecify.annotations.Nullable;
    * @return The updated reading period holder.
    */
   public MediaPeriodHolder advanceReadingPeriod() {
+    // MIREGO
+    Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "advanceReadingPeriod()");
     for (int i = 0; i < readingPeriods.length; i++) {
       MediaPeriodHolder unused = advanceReadingPeriod(i);
     }
@@ -483,6 +490,8 @@ import org.jspecify.annotations.Nullable;
    * @return The updated playing period holder, or null if the queue is or becomes empty.
    */
   public @Nullable MediaPeriodHolder advancePlayingPeriod() {
+    // MIREGO
+    Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "advancePlayingPeriod()");
     if (playing == null) {
       return null;
     }
@@ -597,6 +606,9 @@ import org.jspecify.annotations.Nullable;
 
   /** Clears the queue. */
   public void clear() {
+    // MIREGO
+    Log.v(Log.LOG_LEVEL_VERBOSE1, TAG, "clear()");
+
     if (length == 0) {
       return;
     }
