@@ -1106,7 +1106,15 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
       releaseCodec();
       return true;
     } else if (shouldFlushCodec()) {
-      flushCodec();
+      // MIREGO START - refactor to release codec on flush error
+      try {
+        flushCodec();
+      } catch (CodecException flushError) {
+        Log.e(TAG, "flushCodec() error, releasing codec instead", flushError);
+        releaseCodec();
+        return true;
+      }
+      // MIREGO END
     } else if (codecReceivedBuffers) {
       hasSkippedFlushAndWaitingForQueueInputBuffer = true;
     }
