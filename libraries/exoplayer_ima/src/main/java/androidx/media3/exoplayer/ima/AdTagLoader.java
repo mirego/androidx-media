@@ -458,6 +458,16 @@ import org.jspecify.annotations.Nullable;
       adsLoader.removeAdErrorListener(configuration.applicationAdErrorListener);
     }
     adsLoader.release();
+    // MIREGO START
+    adCallbacks.clear();
+    eventListeners.clear();
+    // Release application listener references to prevent memory leaks.
+    // The IMA SDK may retain a reference that keeps the AdTagLoader alive,
+    // nulling these breaks the chain to the context held by the listeners.
+    configuration.applicationAdErrorListener = null;
+    configuration.applicationAdEventListener = null;
+    configuration.applicationVideoAdPlayerCallback = null;
+    // MIREGO END
     imaPausedContent = false;
     imaAdState = IMA_AD_STATE_NONE;
     imaAdMediaInfo = null;

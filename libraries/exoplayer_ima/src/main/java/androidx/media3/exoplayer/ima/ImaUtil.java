@@ -131,9 +131,10 @@ import org.jspecify.annotations.Nullable;
     public final @Nullable List<String> adMediaMimeTypes;
     public final @Nullable Set<UiElement> adUiElements;
     public final @Nullable Collection<CompanionAdSlot> companionAdSlots;
-    public final AdErrorEvent.@Nullable AdErrorListener applicationAdErrorListener;
-    public final AdEvent.@Nullable AdEventListener applicationAdEventListener;
-    public final VideoAdPlayer.@Nullable VideoAdPlayerCallback applicationVideoAdPlayerCallback;
+    // MIREGO: remove final to release application listener references to prevent memory leaks
+    public AdErrorEvent.@Nullable AdErrorListener applicationAdErrorListener;
+    public AdEvent.@Nullable AdEventListener applicationAdEventListener;
+    public VideoAdPlayer.@Nullable VideoAdPlayerCallback applicationVideoAdPlayerCallback;
     public final @Nullable ImaSdkSettings imaSdkSettings;
     public final boolean debugModeEnabled;
 
