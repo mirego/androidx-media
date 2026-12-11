@@ -24,6 +24,8 @@ tag and replay the previous branch's mirego commits onto it.
 - Interactive rebase (`git rebase -i` with a real editor) is not available. Drive autosquash
   non-interactively with `GIT_SEQUENCE_EDITOR=true GIT_EDITOR=true`.
 - Match surrounding code style. Mirego edits are marked with `// MIREGO` comments — preserve that.
+- `gradle/verification-metadata.xml` is regenerated only on the tip, in Step 6b, never during the
+  cherry-pick replay. Its checksums must be reviewed before they are committed.
 
 ## Step 1 — Preflight
 
@@ -89,14 +91,16 @@ Print and **wait for the dev to say go** before creating any commit:
      `hasPendingAudioOutputReleases`; `audioTrackPositionUs` → `audioOutputPositionUs`;
      `isFormatFunctionallySupported(format)` → `(context, format)`). Expect these; take HEAD and
      re-thread mirego intent through the new API.
-5. **Version stamp — fold into `Setup CI/CD`:** when the replay reaches the `Setup CI/CD` commit,
-   cherry-pick and resolve it as usual, then apply the Step 3 stamp and `git commit --amend --no-edit`
-   so this commit carries `<NEW>.0001` from the start — no separate initial increment commit:
-   - `constants.gradle`: `releaseVersion = '<NEW>.0001'` and `releaseVersionCode = <code>`.
+5. **Version stamp — fold into the publishing commit:** when the replay reaches the Mirego commit
+   that wires publishing into `build-logic/` (`media3.publish.gradle.kts`), cherry-pick and resolve it
+   as usual, then apply the Step 3 stamp and `git commit --amend --no-edit` so this commit carries
+   `<NEW>.0001` from the start:
+   - `gradle/libs.versions.toml`: `releaseVersion = "<NEW>.0001" # MIREGO: also change MediaLibraryInfo.VERSION`
+     and `releaseVersionCode = "<code>"` in the same `[versions]` block.
    - `libraries/common/src/main/java/androidx/media3/common/MediaLibraryInfo.java`:
      `VERSION = "<NEW>.0001"`, `VERSION_SLASHY = "AndroidXMedia3/<NEW>.0001"`, `VERSION_INT = <code>`.
    Future per-build bumps stay their own `Increment version to <NEW>.000N` commits; only the initial
-   `.0001` stamp lives in `Setup CI/CD`.
+   `.0001` stamp lives in the publishing commit.
 6. **Flag, don't silently decide:** every time you make a *behavioral* call (a feature/log dropped,
    a partial port, a workaround whose call-site or API changed), record it as a **flagged item** with
    file + commit + what you did + why. Stop for the human **only** when a semantic port is genuinely
@@ -112,6 +116,23 @@ Compile `lib-exoplayer` plus every module whose files were touched by the replay
 ```
 
 Requires network (mirego gradle-init plugin). Do **not** use `--offline`.
+
+## Step 6b — Regenerate dependency verification
+
+Upstream does not enforce Gradle dependency verification, so this fork owns the file. Run it only
+after the tip builds:
+
+1. `./gradlew --write-verification-metadata sha256 help` from the repo root (not `-p build-logic`:
+   that is a separate build root and does not read `gradle/verification-metadata.xml`).
+2. Review the diff. Every change to a checksum for an existing artifact is a red flag: stop and ask
+   the human unless the dependency version changed in this migration.
+3. Confirm the Mirego plugin entry is present and unchanged:
+   `grep -n 'name="publish-plugin"' gradle/verification-metadata.xml` must show `mirego:publish-plugin:1.0`
+   with its jar checksum.
+4. Confirm enforcement works, then restore: run `./gradlew :lib-exoplayer:help --dependency-verification=strict`
+   (must pass). Do not leave a tampered file behind.
+
+Report in Step 9: "verification-metadata.xml regenerated: N checksums changed, M added, K removed."
 
 ## Step 7 — Fold compile fixes into their owning commits
 
