@@ -19,7 +19,7 @@ import org.gradle.api.artifacts.VersionCatalogsExtension
 import org.gradle.api.publish.PublishingExtension
 import org.gradle.api.publish.maven.MavenPublication
 
-plugins { id("maven-publish") }
+plugins { id("mirego.publish") }
 
 val libs = project.extensions.getByType<VersionCatalogsExtension>().named("libs")
 

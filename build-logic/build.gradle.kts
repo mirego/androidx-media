@@ -17,10 +17,12 @@ repositories {
   google()
   mavenCentral()
   gradlePluginPortal()
+  maven("https://s3.amazonaws.com/mirego-maven/public")
 }
 
 dependencies {
   implementation("androidx.media3.buildlogic:build-logic-settings")
+  implementation("mirego:publish-plugin:1.0")
   compileOnly(libs.android.gradle.plugin)
   compileOnly(libs.android.gradle.api)
   compileOnly(libs.kotlin.gradle.plugin)
