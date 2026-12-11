@@ -65,5 +65,19 @@ afterEvaluate {
         }
       }
     }
+
+    // MIREGO: builds everything the release publication needs, without publishing it.
+    //  update gradle/verification-metadata.xml:
+    // ./gradlew --write-verification-metadata sha256 --refresh-dependencies resolvePublicationDependencies
+    tasks.register("resolvePublicationDependencies") {
+      group = "publishing"
+      description = "Builds the release publication inputs without publishing them."
+      dependsOn(
+        java.util.concurrent.Callable {
+          val publishTask = tasks.getByName("publishReleasePublicationToMavenLocal")
+          publishTask.taskDependencies.getDependencies(publishTask)
+        }
+      )
+    }
   }
 }
