@@ -1,5 +1,5 @@
 [versions]
-releaseVersion = "1.12.0-rc01"
+releaseVersion = "1.12.0.0000-rc01" # MIREGO: also change MediaLibraryInfo.VERSION
 releaseVersionCode = "1012000201"
 # SDK
 appTargetSdkVersion = "34"
