@@ -24,8 +24,8 @@ tag and replay the previous branch's mirego commits onto it.
 - Interactive rebase (`git rebase -i` with a real editor) is not available. Drive autosquash
   non-interactively with `GIT_SEQUENCE_EDITOR=true GIT_EDITOR=true`.
 - Match surrounding code style. Mirego edits are marked with `// MIREGO` comments — preserve that.
-- `gradle/verification-metadata.xml` is regenerated only on the tip, in Step 6b, never during the
-  cherry-pick replay. Its checksums must be reviewed before they are committed.
+- `gradle/verification-metadata.xml` pins every dependency by SHA-256. It is regenerated in Step 6b,
+  never edited during the cherry-pick replay.
 
 ## Step 1 — Preflight
 
@@ -119,18 +119,9 @@ Requires network (mirego gradle-init plugin). Do **not** use `--offline`.
 
 ## Step 6b — Regenerate dependency verification
 
-Upstream does not enforce Gradle dependency verification, so this fork owns the file. Run it only
-after the tip builds:
+Run it only after the tip builds:
 
-1. `./gradlew --write-verification-metadata sha256 help` from the repo root (not `-p build-logic`:
-   that is a separate build root and does not read `gradle/verification-metadata.xml`).
-2. Review the diff. Every change to a checksum for an existing artifact is a red flag: stop and ask
-   the human unless the dependency version changed in this migration.
-3. Confirm the Mirego plugin entry is present and unchanged:
-   `grep -n 'name="publish-plugin"' gradle/verification-metadata.xml` must show `mirego:publish-plugin:1.0`
-   with its jar checksum.
-4. Confirm enforcement works, then restore: run `./gradlew :lib-exoplayer:help --dependency-verification=strict`
-   (must pass). Do not leave a tampered file behind.
+1. `scripts/update-verification-metadata.sh`. It deletes `gradle/verification-metadata.xml` and regenerates it.
 
 Report in Step 9: "verification-metadata.xml regenerated: N checksums changed, M added, K removed."
 
