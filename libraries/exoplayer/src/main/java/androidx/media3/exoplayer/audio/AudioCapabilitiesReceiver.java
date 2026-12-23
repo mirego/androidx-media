@@ -61,7 +61,7 @@ public final class AudioCapabilitiesReceiver {
   private final Listener listener;
   private final Handler handler;
   @VisibleForTesting final android.media.AudioDeviceCallback audioDeviceCallback;
-  private final BroadcastReceiver hdmiAudioPlugBroadcastReceiver;
+  private final @Nullable BroadcastReceiver hdmiAudioPlugBroadcastReceiver; // MIREGO - AMZN_CHANGE_ONELINE
   private final @Nullable ExternalSurroundSoundSettingObserver externalSurroundSoundSettingObserver;
   private @Nullable SpatializerWrapper spatializer;
 
@@ -179,12 +179,15 @@ public final class AudioCapabilitiesReceiver {
       spatializer =
           new SpatializerWrapper(context, this::updateCurrentAudioCapabilities, deviceIsTv);
     }
-    Intent stickyIntent =
-        context.registerReceiver(
-            hdmiAudioPlugBroadcastReceiver,
-            new IntentFilter(AudioManager.ACTION_HDMI_AUDIO_PLUG),
-            /* broadcastPermission= */ null,
-            handler);
+    Intent stickyIntent = null; // MIREGO - AMZN_CHANGE_BEGIN
+    if (hdmiAudioPlugBroadcastReceiver != null) {
+      stickyIntent =
+          context.registerReceiver(
+              hdmiAudioPlugBroadcastReceiver,
+              new IntentFilter(AudioManager.ACTION_HDMI_AUDIO_PLUG),
+              /* broadcastPermission= */ null,
+              handler);
+    } // MIREGO - AMZN_CHANGE_END
     List<Integer> spatializerChannelMasks = getSpatializerChannelMasks();
     audioCapabilities =
         AudioCapabilities.getCapabilitiesInternal(
@@ -206,7 +209,11 @@ public final class AudioCapabilitiesReceiver {
       spatializer.release();
       spatializer = null;
     }
-    context.unregisterReceiver(hdmiAudioPlugBroadcastReceiver);
+    // MIREGO - AMZN_CHANGE_BEGIN
+    if (hdmiAudioPlugBroadcastReceiver != null) {
+      context.unregisterReceiver(hdmiAudioPlugBroadcastReceiver);
+    }
+    // MIREGO - AMZN_CHANGE_END
     if (externalSurroundSoundSettingObserver != null) {
       externalSurroundSoundSettingObserver.unregister();
     }
